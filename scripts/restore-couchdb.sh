@@ -30,21 +30,76 @@ else
 fi
 
 RESTORE_STEP="restore"
-if [ -n "${DB_NAME:-}" ]; then
-  # Single database restore
-  echo "Restoring database: ${DB_NAME}"
+
+# Keeps a CouchDB error text on one line, free of control characters and bounded in length.
+oneline() {
+  tr -cd '[:print:]' | cut -c1-200
+}
+
+# restore_database <db> <jq path to the rows array of that database in the dump>
+restore_database() {
+  local DB="$1" ROWS="$2" HAS_STUB INFO CODE DOC_COUNT BODY RESP RC=0 ERR REASON DETAIL
+
+  # A dump taken before attachments were included holds stubs (no data). Read in an assignment, so a
+  # dump that is not valid JSON reaches the error trap with jq's status.
+  HAS_STUB=$(jq -r --arg db "$DB" "[${ROWS}[].doc._attachments? // {} | .[]? | select(type == \"object\" and .stub == true)] | length > 0" "${DUMP_FILE}")
+
+  if [ "${HAS_STUB}" = "true" ]; then
+    # Stubs only restore over documents that still exist. Into a missing or empty database every stub
+    # document answers 412 missing_stub after other shards have been written: refuse before any write.
+    INFO=$(mktemp)
+    CODE=$(curl -s -o "${INFO}" -w '%{http_code}' "${BASE_URL}/${DB}") || CODE=""
+    DOC_COUNT=""
+    if [ "${CODE}" = "200" ]; then
+      DOC_COUNT=$(jq -r 'if type == "object" and (.doc_count | type) == "number" then .doc_count else "" end' "${INFO}" 2>/dev/null) || DOC_COUNT=""
+    fi
+    rm -f "${INFO}"
+    if [ "${CODE}" = "404" ] || [ "${DOC_COUNT}" = "0" ]; then
+      echo "ERROR: backup of database ${DB} holds attachment stubs without their data (it was taken before attachments were included), cannot restore the attachments, database was not written" >&2
+      exit 5
+    fi
+  fi
 
   # Create database if it doesn't exist
-  curl -sf -X PUT "${BASE_URL}/${DB_NAME}" 2>/dev/null || true
+  curl -sf -X PUT "${BASE_URL}/${DB}" 2>/dev/null || true
 
   # Extract docs and strip _rev for clean insert
   # The body goes through a file: one argument is capped at 128 KiB, so curl -d "$VAR" fails on large databases.
   BODY=$(mktemp)
-  jq -c '{docs: [.rows[].doc | del(._rev)]}' "${DUMP_FILE}" > "${BODY}"
-  curl -sf -X POST "${BASE_URL}/${DB_NAME}/_bulk_docs" \
+  RESP=$(mktemp)
+  jq -c --arg db "$DB" "{docs: [${ROWS}[].doc | del(._rev)]}" "${DUMP_FILE}" > "${BODY}"
+  CODE=$(curl -s -o "${RESP}" -w '%{http_code}' -X POST "${BASE_URL}/${DB}/_bulk_docs" \
     -H "Content-Type: application/json" \
-    --data-binary @"${BODY}" > /dev/null || { rm -f "${BODY}"; echo "ERROR: _bulk_docs failed for ${DB_NAME}" >&2; exit 5; }
+    --data-binary @"${BODY}") || RC=$?
   rm -f "${BODY}"
+  case "${CODE}" in
+    2??) rm -f "${RESP}" ;;
+    *)
+      ERR=""
+      REASON=""
+      if [ "${RC}" -ne 0 ] || [ -z "${CODE}" ] || [ "${CODE}" = "000" ]; then
+        DETAIL="no HTTP status (the request did not complete)"
+      elif jq -e 'type == "object"' "${RESP}" > /dev/null 2>&1; then
+        ERR=$(jq -r '(.error // "") | tostring' "${RESP}" | oneline) || ERR=""
+        REASON=$(jq -r '(.reason // "") | tostring' "${RESP}" | oneline) || REASON=""
+        DETAIL="HTTP ${CODE} error=${ERR:-none} reason=${REASON:-none}"
+      else
+        DETAIL="HTTP ${CODE} (response body is not JSON)"
+      fi
+      rm -f "${RESP}"
+      if [ "${HAS_STUB}" = "true" ] && [ "${ERR}" = "missing_stub" ]; then
+        DETAIL="${DETAIL}; the backup holds attachment stubs without their data (it was taken before attachments were included)"
+      fi
+      echo "ERROR: _bulk_docs failed for ${DB}: ${DETAIL}" >&2
+      exit 5
+      ;;
+  esac
+}
+
+if [ -n "${DB_NAME:-}" ]; then
+  # Single database restore
+  echo "Restoring database: ${DB_NAME}"
+  restore_database "${DB_NAME}" '.rows'
 else
   # Multi-database restore
   # Read the list in an assignment: a failure inside a for-loop word list is ignored by set -e.
@@ -52,17 +107,7 @@ else
   # shellcheck disable=SC2086
   for DB in ${DBS}; do
     echo "Restoring database: ${DB}"
-
-    # Create database if it doesn't exist
-    curl -sf -X PUT "${BASE_URL}/${DB}" 2>/dev/null || true
-
-    # Extract docs for this database
-    BODY=$(mktemp)
-    jq -c --arg db "$DB" '{docs: [.[$db].rows[].doc | del(._rev)]}' "${DUMP_FILE}" > "${BODY}"
-    curl -sf -X POST "${BASE_URL}/${DB}/_bulk_docs" \
-      -H "Content-Type: application/json" \
-      --data-binary @"${BODY}" > /dev/null || { rm -f "${BODY}"; echo "ERROR: _bulk_docs failed for ${DB}" >&2; exit 5; }
-    rm -f "${BODY}"
+    restore_database "${DB}" '.[$db].rows'
   done
 fi
 
