@@ -62,7 +62,8 @@ done
 echo "$method $url" >>"$STUB_LOG"
 case "$method" in
   PUT) exit 0 ;;
-  POST) code="${BULK_CODE-201}"; body="${BULK_BODY-}" ;;
+  POST) code="${BULK_CODE-201}"; body="${BULK_BODY-}"
+    if [ "$(grep -c "^POST " "$STUB_LOG")" -eq 1 ] && [ -n "${FIRST_CODE-}" ]; then code="$FIRST_CODE"; body="${FIRST_BODY-}"; fi ;;
   GET) code="${GET_CODE-404}"; body="${GET_BODY-}" ;;
 esac
 [ "$code" = "fail" ] && exit 7
@@ -73,7 +74,7 @@ STUB
   chmod +x "$STUBS"/* "$WORK/scripts"/*
   export PATH="$STUBS:$PATH"
   export S3_BUCKET=backups S3_KEY=couchdb/x.json.gz DB_HOST=10.9.9.9 DB_PORT=5984 DB_USER=admin DB_PASSWORD="$SECRET"
-  unset DB_NAME ENCRYPTION_KEY GET_CODE GET_BODY BULK_CODE BULK_BODY
+  unset DB_NAME ENCRYPTION_KEY GET_CODE GET_BODY BULK_CODE BULK_BODY FIRST_CODE FIRST_BODY
 }
 
 run_restore() {
@@ -160,7 +161,7 @@ expect "exit 0" rc_is 0
 expect "success line" says "CouchDB restore completed successfully"
 expect "one GET" count_is '^GET ' 1
 expect "one PUT" count_is '^PUT ' 1
-expect "one _bulk_docs POST" count_is '^POST ' 1
+expect "two _bulk_docs POST (stub documents first, then the rest)" count_is '^POST ' 2
 expect "GET comes before PUT" bash -c 'grep -n "^GET \|^PUT " "$1" | head -1 | grep -q GET' _ "$STUB_LOG"
 
 echo "stub dump, populated target, multi-database, 201"
@@ -192,7 +193,7 @@ for case_ in "fail||transport failure" "500||status 500" "200|{\"db_name\":\"sol
   run_restore
   expect "$label: exit 0" rc_is 0
   expect "$label: one PUT" count_is '^PUT ' 1
-  expect "$label: one _bulk_docs POST" count_is '^POST ' 1
+  expect "$label: two _bulk_docs POST" count_is '^POST ' 2
 done
 
 echo "stub dump, unreadable GET, _bulk_docs fails: the failure is reported by criterion 4's line"
