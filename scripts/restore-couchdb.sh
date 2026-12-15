@@ -226,7 +226,9 @@ restore_database() {
 
 if [ -n "${DB_NAME:-}" ]; then
   # Single database restore
-  dump_keys > /dev/null || { echo "ERROR: Dump is not a valid CouchDB database dump" >&2; exit 5; }
+  # A dump that is not valid JSON ends with status 4, the status jq gives it (console and deploy-manager
+  # read it); the error trap prints the ERROR: line.
+  dump_keys > /dev/null || (exit 4)
   echo "Restoring database: ${DB_NAME}"
   restore_database "${DB_NAME}" '[]'
 else
