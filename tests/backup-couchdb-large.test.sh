@@ -40,11 +40,15 @@ url="$2"
 case "$url" in
   */_all_dbs) echo '["big"]'; exit 0 ;;
 esac
-row='{"id":"d","key":"d","value":{"rev":"1-x"},"doc":{"_id":"d","_rev":"1-x","pad":"'$(head -c 1000 /dev/zero | tr '\0' x)'"}}'
-n=$(( BODY_MIB * 1048576 / (${#row} + 1) ))
-printf '{"total_rows":%s,"offset":0,"rows":[' "$n"
-yes "${row}," | head -n "$((n - 1))"
-printf '%s]}' "$row"
+body() {
+  row='{"id":"d","key":"d","value":{"rev":"1-x"},"doc":{"_id":"d","_rev":"1-x","pad":"'$(head -c 1000 /dev/zero | tr '\0' x)'"}}'
+  n=$(( BODY_MIB * 1048576 / (${#row} + 1) ))
+  printf '{"total_rows":%s,"offset":0,"rows":[' "$n"
+  yes "${row}," | head -n "$((n - 1))"
+  printf '%s]}' "$row"
+}
+# An old-style call (-o FILE) writes the body to a file; the streamed call writes to stdout.
+if [ "${3:-}" = "-o" ]; then body >"$4"; else body; fi
 STUB
 chmod +x "$WORK/bin/curl" "$WORK/scripts"/*
 export PATH="$WORK/bin:$PATH"
