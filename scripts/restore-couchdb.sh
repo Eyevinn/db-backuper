@@ -169,15 +169,26 @@ report_database() {
 dump_keys() {
   jq -n --stream -r '
     reduce inputs as $e (null;
-      if ($e[0] | length) == 0 then (if ($e[1] | type) == "object" then (. // {}) else error("not an object") end)
+      if ($e[0] | length) == 0 then (if ($e[1] | type) == "object" then (. // {}) else ("not an object\n" | halt_error(6)) end)
       elif ($e[0][0] | type) == "string" then ((. // {}) | .[$e[0][0]] = 1)
-      else error("not an object") end)
+      else ("not an object\n" | halt_error(6)) end)
     | if . == null then error("empty") else keys[] end' "${DUMP_FILE}"
 }
 
 # restore_database <db> <jq array: path of the database in the dump, [] or ["<db>"]>
 restore_database() {
-  local DB="$1" PRE="$2" HAS_STUB INFO CODE DOC_COUNT
+  local DB="$1" PRE="$2" HAS_ROWS HAS_STUB INFO CODE DOC_COUNT
+
+  # The database must hold a rows array, else the restore would post nothing and still report success.
+  # Streaming: a non-empty array shows as rows/<index> paths, an empty one as a rows path with value [].
+  HAS_ROWS=$(jq -n --stream -r --argjson pre "${PRE}" '
+    ($pre | length) as $o
+    | ([first(inputs | select(.[0][0:$o] == $pre and (.[0] | length) > $o and .[0][$o] == "rows"
+        and (((.[0] | length) == $o + 1 and .[1] == []) or ((.[0] | length) > $o + 1 and (.[0][$o + 1] | type) == "number"))) | true)] | length) > 0' "${DUMP_FILE}") || exit 5
+  if [ "${HAS_ROWS}" != "true" ]; then
+    echo "ERROR: database ${DB} in the dump has no rows array, restore stopped" >&2
+    exit 5
+  fi
 
   # A dump taken before attachments were included holds stubs (no data). Read in an assignment, so a
   # dump that is not valid JSON reaches the error trap with jq's status.
@@ -228,7 +239,8 @@ if [ -n "${DB_NAME:-}" ]; then
   # Single database restore
   # A dump that is not valid JSON ends with status 4, the status jq gives it (console and deploy-manager
   # read it); the error trap prints the ERROR: line.
-  dump_keys > /dev/null || (exit 4)
+  # A valid JSON dump that is not an object (jq status 6 from dump_keys) ends with 5, as before.
+  dump_keys > /dev/null || { RC=$?; [ "${RC}" -eq 6 ] && exit 5; exit 4; }
   echo "Restoring database: ${DB_NAME}"
   restore_database "${DB_NAME}" '[]'
 else
