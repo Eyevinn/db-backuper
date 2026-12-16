@@ -240,7 +240,7 @@ if [ -n "${DB_NAME:-}" ]; then
   # A dump that is not valid JSON ends with status 4, the status jq gives it (console and deploy-manager
   # read it); the error trap prints the ERROR: line.
   # A valid JSON dump that is not an object (jq status 6 from dump_keys) ends with 5, as before.
-  dump_keys > /dev/null || { RC=$?; [ "${RC}" -eq 6 ] && exit 5; exit 4; }
+  dump_keys > /dev/null || { RC=$?; if [ "${RC}" -eq 6 ]; then (exit 5); else (exit 4); fi; }
   echo "Restoring database: ${DB_NAME}"
   restore_database "${DB_NAME}" '[]'
 else
